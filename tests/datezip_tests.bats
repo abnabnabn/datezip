@@ -449,6 +449,44 @@ teardown() {
     [[ "$output" == *"Error: --files cannot start with a hyphen"* ]]
 }
 
+@test "validation rejects empty or whitespace-only --dest and --files" {
+    run "$DATEZIP" --restore-index 0 --dest ''
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --dest cannot be empty"* ]]
+
+    run "$DATEZIP" --restore-index 0 --dest '   '
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --dest cannot be empty"* ]]
+
+    run "$DATEZIP" --restore-index 0 --files ''
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --files cannot be empty"* ]]
+
+    run "$DATEZIP" --restore-index 0 --files '   '
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --files cannot be empty"* ]]
+
+    run "$DATEZIP" --restore-index 0 --files 'file1.txt, '
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --files cannot contain empty filename"* ]]
+
+    run "$DATEZIP" --restore-index 0 --files ',file2.txt'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --files cannot contain empty filename"* ]]
+}
+
+@test "restore correctly handles --files with whitespace around commas" {
+    echo "f1" > f1.txt
+    echo "f2" > f2.txt
+    "$DATEZIP" --full --quiet
+
+    rm f1.txt f2.txt
+    run "$DATEZIP" --restore-index 0 --files "f1.txt , f2.txt" --dest restored --quiet
+    [ "$status" -eq 0 ]
+    [ -f restored/f1.txt ]
+    [ -f restored/f2.txt ]
+}
+
 @test "status command handles files with special characters and spaces" {
     echo "content1" > "file [1].txt"
     echo "content2" > "file with spaces.txt"
@@ -638,5 +676,21 @@ teardown() {
     run "$DATEZIP" --history --to "2024-01-01"
     [ "$status" -eq 1 ]
     [[ "$output" == *"Error: --to requires YYYYMMDD_HHMMSS format"* ]]
+}
+
+@test "incremental backup handles filenames starting with hyphen without option injection" {
+    echo "initial" > file1.txt
+    run "$DATEZIP" --full --quiet
+    [ "$status" -eq 0 ]
+
+    sleep 1
+    # Create a file starting with hyphen that would cause zip option parsing error (e.g. -TT)
+    touch -- "-TT"
+
+    run "$DATEZIP" --inc --quiet
+    [ "$status" -eq 0 ]
+
+    inc_count=$(ls backups/datezip_*_INC.zip | wc -l)
+    [ "$inc_count" -eq 1 ]
 }
 
