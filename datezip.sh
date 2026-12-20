@@ -37,13 +37,48 @@ cleanup_tmp_files() {
         rm -f -- "${_TMP_FILES[@]}" 2>/dev/null || true
     fi
 }
-trap cleanup_tmp_files EXIT INT TERM HUP
+trap cleanup_tmp_files EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 make_temp() {
     local __tmp
     __tmp=$(mktemp "${TMPDIR:-/tmp}/datezip.XXXXXX" 2>/dev/null || mktemp -t 'datezip')
     [[ -n "$__tmp" ]] && _TMP_FILES+=("$__tmp")
     printf -v "$1" "%s" "$__tmp"
+}
+
+trim_ws() {
+    local __val="$2"
+    __val="${__val#"${__val%%[![:space:]]*}"}"
+    __val="${__val%"${__val##*[![:space:]]}"}"
+    printf -v "$1" "%s" "$__val"
+}
+
+extract_backup_ts() {
+    local __fname="${2##*/}"
+    local __ts_tmp="${__fname#datezip_}"
+    printf -v "$1" "%s" "${__ts_tmp%_*.zip}"
+}
+
+_PARSED_CSV_FILES=()
+parse_csv_files() {
+    _PARSED_CSV_FILES=()
+    [[ -z "$1" ]] && return 0
+    local _raw_files _f _f_trimmed
+    IFS=',' read -ra _raw_files <<< "$1"
+    for _f in "${_raw_files[@]}"; do
+        trim_ws _f_trimmed "$_f"
+        [[ -n "$_f_trimmed" ]] && _PARSED_CSV_FILES+=("$_f_trimmed")
+    done
+}
+
+require_arg() {
+    if [[ "$1" -lt 2 ]]; then
+        echo "Error: $2 requires a value" >&2
+        exit 1
+    fi
 }
 
 log() {
@@ -105,61 +140,71 @@ parse_args() {
             --inc) FORCE_TYPE="INC" ;;
             --restore) RESTORE_MODE=true ;;
             --restore-index)
+                require_arg "$#" "$1"
                 RESTORE_INDEX="$2"; shift
                 # Security: Validate index to prevent command/argument injection
                 [[ ! "$RESTORE_INDEX" =~ ^[0-9]+$ ]] && { echo "Error: --restore-index requires a non-negative integer" >&2; exit 1; }
                 ;;
             --restore-time)
+                require_arg "$#" "$1"
                 RESTORE_TIME="$2"; shift
                 # Security: Validate timestamp format to prevent command injection/malicious patterns
                 [[ ! "$RESTORE_TIME" =~ ^[0-9]{8}_[0-9]{6}$ ]] && { echo "Error: --restore-time requires YYYYMMDD_HHMMSS format" >&2; exit 1; }
                 ;;
             --restore-type)
+                require_arg "$#" "$1"
                 RESTORE_TYPE="$2"; shift
                 # Security: Strict validation of type values to prevent argument injection
                 [[ ! "$RESTORE_TYPE" =~ ^[eEjJ]$ ]] && { echo "Error: --restore-type requires 'e' or 'j'" >&2; exit 1; }
                 ;;
             --dest)
+                require_arg "$#" "$1"
                 RESTORE_DEST="$2"; shift
                 # Security: Validate dest is neither empty nor option-injected to avoid falling back to PWD
                 [[ -z "${RESTORE_DEST//[[:space:]]/}" ]] && { echo "Error: --dest cannot be empty" >&2; exit 1; }
                 [[ "$RESTORE_DEST" =~ ^- ]] && { echo "Error: --dest cannot start with a hyphen" >&2; exit 1; }
                 ;;
             --files)
+                require_arg "$#" "$1"
                 RESTORE_FILES="$2"; shift
                 # Security: Validate files list and entries are neither empty nor option-injected
                 [[ -z "${RESTORE_FILES//[[:space:]]/}" ]] && { echo "Error: --files cannot be empty" >&2; exit 1; }
                 IFS=',' read -ra _check_files <<< "$RESTORE_FILES"
                 for _f in "${_check_files[@]}"; do
-                    _f_trimmed="${_f#"${_f%%[![:space:]]*}"}"
-                    _f_trimmed="${_f_trimmed%"${_f_trimmed##*[![:space:]]}"}"
+                    local _f_trimmed
+                    trim_ws _f_trimmed "$_f"
                     [[ -z "$_f_trimmed" ]] && { echo "Error: --files cannot contain empty filename" >&2; exit 1; }
                     [[ "$_f_trimmed" =~ ^- ]] && { echo "Error: --files cannot start with a hyphen" >&2; exit 1; }
                 done
                 ;;
             --history) ACTION_HISTORY=true ;;
             --limit)
+                require_arg "$#" "$1"
                 HISTORY_LIMIT="$2"; shift
-                [[ ! "$HISTORY_LIMIT" =~ ^[0-9]+$ ]] && { echo "Error: --limit requires a positive integer" >&2; exit 1; }
+                [[ ! "$HISTORY_LIMIT" =~ ^[1-9][0-9]*$ ]] && { echo "Error: --limit requires a positive integer" >&2; exit 1; }
                 ;;
             --reindex) ACTION_REINDEX=true ;;
-            --from) 
-                HISTORY_FROM="$2"; shift 
+            --from)
+                require_arg "$#" "$1"
+                HISTORY_FROM="$2"; shift
                 [[ ! "$HISTORY_FROM" =~ ^[0-9]{8}_[0-9]{6}$ ]] && { echo "Error: --from requires YYYYMMDD_HHMMSS format" >&2; exit 1; }
                 ;;
-            --to) 
-                HISTORY_TO="$2"; shift 
+            --to)
+                require_arg "$#" "$1"
+                HISTORY_TO="$2"; shift
                 [[ ! "$HISTORY_TO" =~ ^[0-9]{8}_[0-9]{6}$ ]] && { echo "Error: --to requires YYYYMMDD_HHMMSS format" >&2; exit 1; }
                 ;;
             --list) ACTION_LIST=true ;;
             --status) ACTION_STATUS=true ;;
             --cleanup) ACTION_CLEANUP=true ;;
             --keep-full)
+                require_arg "$#" "$1"
                 KEEP_FULL="$2"; shift
                 # Security: Validate input to prevent shell arithmetic injection / arbitrary command execution
                 [[ ! "$KEEP_FULL" =~ ^[0-9]+$ ]] && { echo "Error: --keep-full requires a non-negative integer" >&2; exit 1; }
                 ;;
             --keep-days)
+                require_arg "$#" "$1"
                 KEEP_DAYS="$2"; shift
                 # Security: Validate input to prevent shell arithmetic injection / arbitrary command execution
                 [[ ! "$KEEP_DAYS" =~ ^[0-9]+$ ]] && { echo "Error: --keep-days requires a non-negative integer" >&2; exit 1; }
@@ -215,7 +260,7 @@ get_zip_excludes() {
         # Use git status to find all ignored files and directories
         # git status --ignored --porcelain=v1 prefix is '!! ' (3 chars) for ignored items
         while IFS= read -r line; do
-            if [[ "$line" =~ ^"!!" ]]; then
+            if [[ "$line" == "!! "* ]]; then
                 local path="${line:3}"
                 [[ -z "$path" ]] && continue
                 # Remove quotes if git added them (happens for special chars)
@@ -245,7 +290,7 @@ get_zip_excludes() {
                 [[ "$line" =~ ^! ]] && continue 
                 
                 # Handle escaped characters (very basic support for \# and \!)
-                line="${line//\\#/ #}"
+                line="${line//\\#/#}"
                 line="${line//\\!/!}"
                 
                 local pattern="${line%/}"
@@ -282,7 +327,7 @@ get_zip_excludes() {
             done < "$ignore_file"
         done < <(find . -name ".gitignore" -print0)
     fi
-    for ex in "${excludes[@]}"; do printf "%s\n" "$ex"; done | sort -u
+    for ex in "${excludes[@]}"; do printf "%s\n" "$ex"; done | LC_ALL=C sort -u
 }
 
 get_latest_backup() {
@@ -293,6 +338,22 @@ get_latest_backup() {
     echo "${backups[${#backups[@]}-1]}"
 }
 
+stream_archive_records() {
+    local zip ts
+    for zip in "$@"; do
+        extract_backup_ts ts "$zip"
+        echo "${ts}|*|00000000.000000|__MARKER__"
+        unzip -Z -T "$zip" 2>/dev/null | awk -v zts="$ts" '
+        match($0, /[0-9]{8}\.[0-9]{6}/) {
+            mtime = substr($0, RSTART, RLENGTH)
+            rest = substr($0, RSTART + RLENGTH)
+            sub(/^ +/, "", rest)
+            if (rest ~ /\/$/) next
+            printf "%s||%s|%s\n", zts, mtime, rest
+        }'
+    done
+}
+
 update_history_cache() {
     [[ ! -d "$BACKUP_DIR_NAME" ]] && return 0
     shopt -s nullglob
@@ -301,7 +362,7 @@ update_history_cache() {
     if [[ ${#backups[@]} -eq 0 ]]; then
         if [[ -f "$HISTORY_CACHE_FILE" ]]; then
             log "Notice: Orphaned history detected (archives were deleted). Reindexing..."
-            rm -f "$HISTORY_CACHE_FILE"
+            rm -f -- "$HISTORY_CACHE_FILE"
         fi
         return 0
     fi
@@ -314,28 +375,27 @@ update_history_cache() {
     # Extract timestamps using pure Bash parameter expansion so parent directories
     # containing underscores do not break field splitting, while avoiding awk forks.
     local actual_ts_list=""
-    local b fname ts_tmp
+    local b ts_val
     for b in "${backups[@]}"; do
-        fname="${b##*/}"
-        ts_tmp="${fname#datezip_}"
-        actual_ts_list+="${ts_tmp%_*.zip}"$'\n'
+        extract_backup_ts ts_val "$b"
+        actual_ts_list+="${ts_val}"$'\n'
     done
-    actual_ts_list=$(printf "%s" "$actual_ts_list" | sort -u)
-    local cached_ts_list=$(awk -F'|' '{print $1}' "$HISTORY_CACHE_FILE" | sort -u)
+    actual_ts_list=$(printf "%s" "$actual_ts_list" | LC_ALL=C sort -u)
+    local cached_ts_list=$(awk -F'|' '{print $1}' "$HISTORY_CACHE_FILE" | LC_ALL=C sort -u)
 
     if [[ -z "$cached_ts_list" ]]; then
         execute_reindex
         return 0
     fi
 
-    local missing_from_disk=$(comm -13 <(echo "$actual_ts_list") <(echo "$cached_ts_list") | sed '/^$/d')
+    local missing_from_disk=$(LC_ALL=C comm -13 <(echo "$actual_ts_list") <(echo "$cached_ts_list") | sed '/^$/d')
     if [[ -n "$missing_from_disk" ]]; then
         log "Notice: Orphaned history detected (archives were deleted). Reindexing..."
         execute_reindex
         return 0
     fi
 
-    local missing_from_cache=$(comm -23 <(echo "$actual_ts_list") <(echo "$cached_ts_list") | sed '/^$/d')
+    local missing_from_cache=$(LC_ALL=C comm -23 <(echo "$actual_ts_list") <(echo "$cached_ts_list") | sed '/^$/d')
     if [[ -n "$missing_from_cache" ]]; then
         local latest_cached=$(echo "$cached_ts_list" | tail -n 1)
         local oldest_new=$(echo "$missing_from_cache" | head -n 1)
@@ -354,20 +414,7 @@ update_history_cache() {
 
         if [[ ${#new_zips[@]} -gt 0 ]]; then
             log "Updating history cache with ${#new_zips[@]} new backup(s)..."
-            for zip in "${new_zips[@]}"; do
-                local fname="${zip##*/}"
-                local ts_tmp="${fname#datezip_}"
-                local ts="${ts_tmp%_*.zip}"
-                echo "${ts}|*|00000000.000000|__MARKER__"
-                unzip -Z -T "$zip" 2>/dev/null | awk -v zts="$ts" '
-                match($0, /[0-9]{8}\.[0-9]{6}/) {
-                    mtime = substr($0, RSTART, RLENGTH)
-                    rest = substr($0, RSTART + RLENGTH)
-                    sub(/^ +/, "", rest)
-                    if (rest ~ /\/$/) next
-                    printf "%s||%s|%s\n", zts, mtime, rest
-                }'
-            done | awk -F'|' -v OFS='|' -v cache="$HISTORY_CACHE_FILE" '
+            stream_archive_records "${new_zips[@]}" | awk -F'|' -v OFS='|' -v cache="$HISTORY_CACHE_FILE" '
             BEGIN {
                 while ((getline < cache) > 0) {
                     if ($2 == "*") continue
@@ -395,29 +442,16 @@ update_history_cache() {
 
 execute_reindex() {
     log "Rebuilding history cache..."
-    mkdir -p "$BACKUP_DIR_NAME"
-    rm -f "$HISTORY_CACHE_FILE"
-    touch "$HISTORY_CACHE_FILE"
+    mkdir -p -- "$BACKUP_DIR_NAME"
+    rm -f -- "$HISTORY_CACHE_FILE"
+    touch -- "$HISTORY_CACHE_FILE"
     
     shopt -s nullglob
     local sorted=("$BACKUP_DIR_NAME"/datezip_*.zip)
     shopt -u nullglob
     [[ ${#sorted[@]} -eq 0 ]] && return 0
     
-    for zip in "${sorted[@]}"; do
-        local fname="${zip##*/}"
-        local ts_tmp="${fname#datezip_}"
-        local ts="${ts_tmp%_*.zip}"
-        echo "${ts}|*|00000000.000000|__MARKER__"
-        unzip -Z -T "$zip" 2>/dev/null | awk -v zts="$ts" '
-        match($0, /[0-9]{8}\.[0-9]{6}/) {
-            mtime = substr($0, RSTART, RLENGTH)
-            rest = substr($0, RSTART + RLENGTH)
-            sub(/^ +/, "", rest)
-            if (rest ~ /\/$/) next
-            printf "%s||%s|%s\n", zts, mtime, rest
-        }'
-    done | awk -F'|' -v OFS='|' '
+    stream_archive_records "${sorted[@]}" | awk -F'|' -v OFS='|' '
     {
         if ($2 == "*") {
             print $0
@@ -457,7 +491,7 @@ execute_history() {
 
     local sorted_cache
     make_temp sorted_cache
-    sort -r -t'|' -k1,1 "$tmp_cache" > "$sorted_cache"
+    LC_ALL=C sort -r -t'|' -k1,1 "$tmp_cache" > "$sorted_cache"
     rm -f -- "$tmp_cache"
 
     if [[ -n "$HISTORY_LIMIT" ]]; then
@@ -469,8 +503,8 @@ execute_history() {
     fi
 
     if [[ -n "$RESTORE_FILES" ]]; then
-        IFS=',' read -ra target_files <<< "$RESTORE_FILES"
-        for target in "${target_files[@]}"; do
+        parse_csv_files "$RESTORE_FILES"
+        for target in "${_PARSED_CSV_FILES[@]}"; do
             echo "---- $target ------"
             while IFS='|' read -r ts status mtime f_name; do
                 if [[ "$f_name" == "$target" ]]; then
@@ -484,6 +518,7 @@ execute_history() {
         while IFS='|' read -r ts status mtime f_name; do
             if [[ "$ts" != "$current_ts" ]]; then
                 [[ -n "$current_ts" ]] && echo ""
+                local b_type="INC"
                 if [[ -f "$BACKUP_DIR_NAME/datezip_${ts}_FULL.zip" ]]; then
                     b_type="FULL"
                 fi
@@ -495,7 +530,7 @@ execute_history() {
         echo ""
     fi
     echo "To restore: datezip --restore-time <Timestamp> --files <Filename>"
-    rm -f "$sorted_cache"
+    rm -f -- "$sorted_cache"
 }
 
 execute_status() {
@@ -509,9 +544,7 @@ execute_status() {
     local latest_full_ts=""
     if [[ ${#full_backups[@]} -gt 0 ]]; then
         local latest_full="${full_backups[${#full_backups[@]}-1]}"
-        local fname="${latest_full##*/}"
-        local ts_tmp="${fname#datezip_}"
-        latest_full_ts="${ts_tmp%_FULL.zip}"
+        extract_backup_ts latest_full_ts "$latest_full"
     else
         # Fallback to the very first entry if no FULL found (shouldn't happen)
         latest_full_ts=$(head -n 1 "$HISTORY_CACHE_FILE" | cut -d'|' -f1)
@@ -532,33 +565,33 @@ execute_status() {
         for (f in state) {
             if (state[f] != "-") print f "|" mtime[f]
         }
-    }' "$HISTORY_CACHE_FILE" | sort > "$tmp_latest"
+    }' "$HISTORY_CACHE_FILE" | LC_ALL=C sort > "$tmp_latest"
     
     local tmp_disk
     make_temp tmp_disk
     
     # Gold Standard: Use git if available for 100% accuracy on what should be tracked
     if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        git ls-files --cached --others --exclude-standard | sort > "$tmp_disk"
+        git ls-files --cached --others --exclude-standard | LC_ALL=C sort > "$tmp_disk"
     else
         # Fallback: Use find and filter out standard excludes
         find . -type f \
             -not -path "*/.git/*" \
             -not -path "./$BACKUP_DIR_NAME/*" \
-            | sed 's|^\./||' | sort > "$tmp_disk"
+            | sed 's|^\./||' | LC_ALL=C sort > "$tmp_disk"
     fi
     
     echo "Changes since FULL backup ($latest_full_ts):"
     
     # Deleted: In FULL backup but not on disk
-    local deleted=$(comm -23 <(cut -d'|' -f1 "$tmp_latest") "$tmp_disk")
+    local deleted=$(LC_ALL=C comm -23 <(cut -d'|' -f1 "$tmp_latest") "$tmp_disk")
     if [[ -n "$deleted" ]]; then
         echo "Deleted:"
         sed 's/^/  - /' <<< "$deleted"
     fi
     
     # Untracked: On disk but not in FULL backup
-    local untracked=$(comm -13 <(cut -d'|' -f1 "$tmp_latest") "$tmp_disk")
+    local untracked=$(LC_ALL=C comm -13 <(cut -d'|' -f1 "$tmp_latest") "$tmp_disk")
     if [[ -n "$untracked" ]]; then
         echo "Untracked:"
         sed 's/^/  ? /' <<< "$untracked"
@@ -567,7 +600,7 @@ execute_status() {
     # Modified: In both, check mtime.
     # Batch file metadata queries via xargs stat into tmp_stat, then compare
     # against cached mtimes using an O(N) awk in-memory hash table.
-    local common=$(comm -12 <(cut -d'|' -f1 "$tmp_latest") "$tmp_disk")
+    local common=$(LC_ALL=C comm -12 <(cut -d'|' -f1 "$tmp_latest") "$tmp_disk")
     if [[ -n "$common" ]]; then
         local is_gnu=false
         if stat -c "%y" . >/dev/null 2>&1; then
@@ -626,21 +659,21 @@ execute_status() {
             sed 's/^/  . /' <<< "$modified_files"
         fi
 
-        rm -f "$tmp_stat"
+        rm -f -- "$tmp_stat"
     fi
     
-    rm -f "$tmp_latest" "$tmp_disk"
+    rm -f -- "$tmp_latest" "$tmp_disk"
 }
 
 execute_backup() {
-    mkdir -p "$BACKUP_DIR_NAME"
+    mkdir -p -- "$BACKUP_DIR_NAME"
     local last_backup=""
     local b_type="FULL"
     local today=$(date +"%Y%m%d")
     if last_backup=$(get_latest_backup); then
-        local fname="${last_backup##*/}"
-        local ts_tmp="${fname#datezip_}"
-        local ts_part="${ts_tmp%%_*}"
+        local last_ts
+        extract_backup_ts last_ts "$last_backup"
+        local ts_part="${last_ts%%_*}"
         [[ "$ts_part" == "$today" ]] && b_type="INC"
     fi
     [[ -n "$FORCE_TYPE" ]] && b_type="$FORCE_TYPE"
@@ -653,13 +686,14 @@ execute_backup() {
     local status=0
     
     if [[ "$b_type" == "INC" && -n "$last_backup" ]]; then
-        if [[ -z $(find . -type f -newer "$last_backup" -print 2>/dev/null | head -n 1) ]]; then
+        if [[ -z $(find . -type f -not -path "./$BACKUP_DIR_NAME/*" -not -path "./.git/*" -newer "$last_backup" -print 2>/dev/null | head -n 1) ]]; then
             log "No changes detected."
             rm -f -- "$exclude_file"
             return 0
         fi
-        # Security: Terminate option parsing with -- before file arguments in zip call
-        find . -type f -newer "$last_backup" -exec zip "$dest_path" -q -x@"${exclude_file}" -- {} +
+        # Security: Pass filenames via stdin (-@) so filenames starting with '-' are never parsed as options
+        # and zip's exit code (including 12 = nothing to do) is preserved directly.
+        find . -type f -not -path "./$BACKUP_DIR_NAME/*" -not -path "./.git/*" -newer "$last_backup" -print | zip "$dest_path" -q -x@"${exclude_file}" -@
         status=$?
     else
         zip -r "$dest_path" . -x@"${exclude_file}" -q
@@ -667,11 +701,14 @@ execute_backup() {
     fi
     rm -f -- "$exclude_file"
     
-    if [[ $status -eq 0 || $status -eq 12 ]]; then
+    if [[ $status -eq 0 ]]; then
         log "Backup complete: $filename"
+    elif [[ $status -eq 12 ]]; then
+        rm -f -- "$dest_path"
+        log "No changes detected."
     else
         echo "Error: Backup failed." >&2
-        rm -f "$dest_path"
+        rm -f -- "$dest_path"
         exit 1
     fi
 }
@@ -686,6 +723,30 @@ execute_list() {
     for i in "${!sorted[@]}"; do echo "[$i] ${sorted[$i]##*/}"; done
 }
 
+run_restore_unzip() {
+    local archive="$1"
+    shift
+    local cmd=("unzip" "-o" "-q" "$archive")
+    [[ $# -gt 0 ]] && cmd+=("$@")
+    cmd+=("-d" "$RESTORE_DEST")
+
+    local rc=0
+    if [[ $# -gt 0 ]]; then
+        "${cmd[@]}" >/dev/null 2>&1 || rc=$?
+        # unzip exit code 11 means no matching files in this archive (normal for incremental chains)
+        if [[ $rc -ne 0 && $rc -ne 11 ]]; then
+            echo "Error: Failed to extract from ${archive##*/} (unzip exit $rc)." >&2
+            exit 1
+        fi
+    else
+        "${cmd[@]}" || rc=$?
+        if [[ $rc -ne 0 ]]; then
+            echo "Error: Failed to extract from ${archive##*/} (unzip exit $rc)." >&2
+            exit 1
+        fi
+    fi
+}
+
 execute_restore() {
     [[ ! -d "$BACKUP_DIR_NAME" ]] && { echo "Error: No backups found." >&2; exit 1; }
     shopt -s nullglob
@@ -696,9 +757,8 @@ execute_restore() {
     local choice="$RESTORE_INDEX"
     if [[ -n "$RESTORE_TIME" ]]; then
         for ((i=${#sorted[@]}-1; i>=0; i--)); do
-            local fname="${sorted[$i]##*/}"
-            local ts_tmp="${fname#datezip_}"
-            local b_ts="${ts_tmp%_*.zip}"
+            local b_ts
+            extract_backup_ts b_ts "${sorted[$i]}"
             if [[ "$b_ts" < "$RESTORE_TIME" || "$b_ts" == "$RESTORE_TIME" ]]; then choice=$i; break; fi
         done
         [[ -z "$choice" ]] && { echo "Error: No backup before $RESTORE_TIME" >&2; exit 1; }
@@ -711,15 +771,8 @@ execute_restore() {
     [[ ! "$choice" =~ ^[0-9]+$ ]] || [[ -z "${sorted[$choice]}" ]] && { echo "Error: Invalid selection." >&2; exit 1; }
     
     local selected="${sorted[$choice]}"
-    local target_files=()
-    if [[ -n "$RESTORE_FILES" ]]; then
-        IFS=',' read -ra _raw_files <<< "$RESTORE_FILES"
-        for _f in "${_raw_files[@]}"; do
-            _f_trimmed="${_f#"${_f%%[![:space:]]*}"}"
-            _f_trimmed="${_f_trimmed%"${_f_trimmed##*[![:space:]]}"}"
-            [[ -n "$_f_trimmed" ]] && target_files+=("$_f_trimmed")
-        done
-    fi
+    parse_csv_files "$RESTORE_FILES"
+    local target_files=("${_PARSED_CSV_FILES[@]}")
     
     local mode="$RESTORE_TYPE"
     if [[ "$selected" == *"_INC.zip" && -z "$mode" ]]; then
@@ -734,24 +787,10 @@ execute_restore() {
         for ((i=choice; i>=0; i--)); do [[ "${sorted[$i]}" == *"_FULL.zip" ]] && { start_idx=$i; break; }; done
         for ((i=start_idx; i<=choice; i++)); do
             log "Extracting ${sorted[$i]##*/}"
-            local cmd=("unzip" "-o" "-q" "${sorted[$i]}")
-            [[ ${#target_files[@]} -gt 0 ]] && cmd+=("${target_files[@]}")
-            cmd+=("-d" "$RESTORE_DEST")
-            if [[ ${#target_files[@]} -gt 0 ]]; then
-                "${cmd[@]}" >/dev/null 2>&1 || true
-            else
-                "${cmd[@]}" || true
-            fi
+            run_restore_unzip "${sorted[$i]}" "${target_files[@]}"
         done
     else
-        local cmd=("unzip" "-o" "-q" "$selected")
-        [[ ${#target_files[@]} -gt 0 ]] && cmd+=("${target_files[@]}")
-        cmd+=("-d" "$RESTORE_DEST")
-        if [[ ${#target_files[@]} -gt 0 ]]; then
-            "${cmd[@]}" >/dev/null 2>&1 || true
-        else
-            "${cmd[@]}" || true
-        fi
+        run_restore_unzip "$selected" "${target_files[@]}"
     fi
     log "Restore complete."
 }
@@ -778,13 +817,12 @@ execute_cleanup() {
     if [[ $cutoff -gt 0 ]]; then
         for (( i=0; i<cutoff; i++ )); do
             local f="${s_full[$i]}"
-            local fname="${f##*/}"
-            local ts_tmp="${fname#datezip_}"
-            local f_ts="${ts_tmp%_FULL.zip}"
+            local f_ts
+            extract_backup_ts f_ts "$f"
             # Prune ONLY if it's outside the KEEP_FULL window AND outside the KEEP_DAYS window
             # This implements the "whichever rule yields the larger retention set" logic.
             if [[ -n $(find "$f" -mtime +"$KEEP_DAYS" 2>/dev/null) ]] && [[ -z "$cutoff_date" || "$f_ts" < "$cutoff_date" ]]; then
-                log "Deleting: $fname"
+                log "Deleting: ${f##*/}"
                 rm -f -- "$f"
             fi
         done
