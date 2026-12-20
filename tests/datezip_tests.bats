@@ -723,3 +723,105 @@ teardown() {
     [[ "$output" == *"test_file.txt"* ]]
 }
 
+@test "history headers accurately label FULL and INC backups" {
+    echo "v1" > file1.txt
+    "$DATEZIP" --full --quiet
+    sleep 1
+    echo "v2" > file1.txt
+    "$DATEZIP" --inc --quiet
+
+    run "$DATEZIP" --history
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"(INC)"* ]]
+    [[ "$output" == *"(FULL)"* ]]
+}
+
+@test "history --files trims whitespace around comma-separated filenames" {
+    echo "a" > alpha.txt
+    echo "b" > beta.txt
+    "$DATEZIP" --full --quiet
+
+    run "$DATEZIP" --history --files "alpha.txt , beta.txt"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"---- alpha.txt ------"* ]]
+    [[ "$output" == *"---- beta.txt ------"* ]]
+    [[ "$output" == *"alpha.txt"* ]]
+    [[ "$output" == *"beta.txt"* ]]
+    # Ensure beta.txt section actually has a history entry under it
+    local beta_section
+    beta_section=$(printf "%s\n" "$output" | awk '/---- beta\.txt ------/{flag=1; next} /^$/{flag=0} flag')
+    [[ "$beta_section" == *"beta.txt"* ]]
+}
+
+@test "incremental backup ignores changes only in backups/ or ignored files" {
+    echo "ignored_v1" > ignored.log
+    echo "ignored.log" > .gitignore
+    echo "tracked" > app.txt
+    "$DATEZIP" --full --quiet
+
+    # Run --status / --history which creates/updates backups/.datezip_history
+    "$DATEZIP" --status >/dev/null
+    sleep 1
+    echo "ignored_v2" > ignored.log
+
+    run "$DATEZIP" --inc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No changes detected."* ]]
+    [[ "$output" != *"Backup complete"* ]]
+    local inc_count
+    inc_count=$(ls backups/datezip_*_INC.zip 2>/dev/null | wc -l)
+    [ "$inc_count" -eq 0 ]
+}
+
+@test "gitignore escaped hash pattern excludes #file without inserting leading space" {
+    echo '\#notes.txt' > .gitignore
+    echo "secret" > "#notes.txt"
+    echo "public" > readme.txt
+
+    "$DATEZIP" --full --quiet
+    local zip_file
+    zip_file=$(ls backups/datezip_*_FULL.zip)
+    run unzip -l "$zip_file"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"readme.txt"* ]]
+    [[ "$output" != *"#notes.txt"* ]]
+}
+
+@test "validation rejects --limit 0 and flags missing their value argument" {
+    run "$DATEZIP" --history --limit 0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --limit requires a positive integer"* ]]
+
+    run "$DATEZIP" --dest
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --dest requires a value"* ]]
+
+    run "$DATEZIP" --files
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: --files requires a value"* ]]
+}
+
+@test "restore fails with non-zero exit code when archive is corrupt" {
+    echo "data" > file1.txt
+    "$DATEZIP" --full --quiet
+    local zip_file
+    zip_file=$(ls backups/datezip_*_FULL.zip)
+    echo "corrupted bytes" > "$zip_file"
+
+    run "$DATEZIP" --restore-index 0 --dest restored --quiet
+    [ "$status" -ne 0 ]
+}
+
+@test "status handles mixed-case and underscore filenames consistently across locales" {
+    echo "1" > "File_A.txt"
+    echo "2" > "file_b.txt"
+    echo "3" > "_leading.txt"
+    "$DATEZIP" --full --quiet
+
+    run env LC_ALL=en_US.UTF-8 "$DATEZIP" --status
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Deleted:"* ]]
+    [[ "$output" != *"Untracked:"* ]]
+    [[ "$output" != *"not in sorted order"* ]]
+}
+
