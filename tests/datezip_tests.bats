@@ -694,3 +694,32 @@ teardown() {
     [ "$inc_count" -eq 1 ]
 }
 
+@test "temporary files are cleaned up automatically on exit" {
+    echo "test content" > file1.txt
+    "$DATEZIP" --full --quiet
+
+    local isolated_tmp="$PWD/isolated_tmp"
+    mkdir -p "$isolated_tmp"
+    TMPDIR="$isolated_tmp" "$DATEZIP" --status >/dev/null
+    TMPDIR="$isolated_tmp" "$DATEZIP" --history >/dev/null
+
+    leftovers=$(find "$isolated_tmp" -maxdepth 1 -name "datezip*" 2>/dev/null | wc -l)
+    [ "$leftovers" -eq 0 ]
+}
+
+@test "history cache handles parent directories containing underscores" {
+    local dir_with_underscores="$PWD/my_project_dir/sub_dir"
+    mkdir -p "$dir_with_underscores"
+    cd "$dir_with_underscores"
+    echo "hello" > test_file.txt
+
+    "$DATEZIP" --full --local --quiet
+    sleep 1
+    echo "world" > test_file.txt
+    "$DATEZIP" --inc --local --quiet
+
+    run "$DATEZIP" --history --local
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"test_file.txt"* ]]
+}
+
