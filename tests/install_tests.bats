@@ -127,3 +127,9 @@ teardown() {
     [[ "$output" == *"Error: Unknown argument: --extra-arg"* ]]
 }
 
+@test "install rejects empty or whitespace-only target directory" {
+    run "$INSTALL_SCRIPT" "   "
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Error: Target directory cannot be empty"* ]]
+}
+
